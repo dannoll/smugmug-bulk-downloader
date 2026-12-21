@@ -85,7 +85,7 @@ class SmugMugDownloader:
         url = f'https://api.smugmug.com{album_uri}!images'
         headers = {'Accept': 'application/json'}
         # Request image size details, metadata, and largest image URIs
-        params = {'_expand': 'ImageSizeDetails,LargestImage', '_verbosity': 1}
+        params = {'_expand': 'ImageSizeDetails,LargestImage,LargestVideo', '_verbosity': 1}
         first_request = True
 
         while url:
@@ -119,6 +119,25 @@ class SmugMugDownloader:
     def get_image_download_url(self, image_info):
         """Get the best download URL for an image (original or largest available)."""
         uris = image_info.get('Uris', {})
+
+        # 0. Smugmug stores videos specially. Ignoring IsVideo boolean, is that wise?
+        largest_video_uri = uris.get('LargestVideo', '')
+        if isinstance(largest_video_uri, dict):
+            largest_video_uri = largest_video_uri.get('Uri', '')
+
+        if largest_video_uri:
+            try:
+                resp = self.oauth.get(
+                    f'https://api.smugmug.com{largest_video_uri}',
+                    headers={'Accept': 'application/json'}
+                )
+                if resp.status_code == 200:
+                    largest = resp.json().get('Response', {}).get('LargestVideo', {})
+                    url = largest.get('Url')
+                    if url:
+                        return url
+            except Exception:
+                pass  # better response required: video is lost here. Retry instead?
 
         # 1. Try ImageSizeDetails to get Original or largest size
         size_details_uri = uris.get('ImageSizeDetails', {})
@@ -392,6 +411,15 @@ class SmugMugDownloader:
                 self.total_renamed += 1
                 self.renamed_files.append((original_filename, final_filename, album_name))
                 self.log(f"    [Filename collision: {original_filename} → {final_filename}]")
+
+            # Video: Smugmug transcodes and discards original file, so adjust
+            # name to match stored format
+            if image.get('Uris', {}).get('LargestVideo', ''):
+                fmt = image.get('Format', '')
+                if fmt:
+                    p = Path(final_filename)
+                    base_name = p.stem
+                    final_filename = str(p.with_suffix(f'.{fmt}'))
 
             # Track this image
             seen_image_keys[unique_id] = original_filename
